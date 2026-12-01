@@ -900,14 +900,15 @@ document.addEventListener('DOMContentLoaded', _aplicarCorBarraCelular);
         <div class="secao-opcional-cab" onclick="toggleSecaoOpcional('sec-condicoes')">💰 Condições de locação<span class="secao-opcional-seta">▶</span></div>
         <div class="secao-opcional-corpo">
           <div style="display:flex;gap:10px">
-            <div class="campo" style="flex:1"><span class="rotulo">Caução (meses)</span><input type="number" id="sc-caucao-meses" min="0" inputmode="numeric"/></div>
-            <div class="campo" style="flex:1"><span class="rotulo">Valor caução (R$)</span><input type="number" id="sc-caucao-valor" min="0" step="0.01" inputmode="decimal"/></div>
+            <div class="campo" style="flex:1"><span class="rotulo">Caução (meses)</span><input type="number" id="sc-caucao-meses" min="0" inputmode="numeric" oninput="_pgAvisoSc()"/></div>
+            <div class="campo" style="flex:1"><span class="rotulo">Valor caução (R$)</span><input type="number" id="sc-caucao-valor" min="0" step="0.01" inputmode="decimal" oninput="_pgAvisoSc()"/></div>
           </div>
           <div style="display:flex;gap:10px">
-            <div class="campo" style="flex:1"><span class="rotulo">Data pgto. caução</span><input type="date" id="sc-caucao-data" onchange="_sugerirDataPrimeiroAluguel()"/></div>
-            <div class="campo" style="flex:1"><span class="rotulo">1º pgto. do aluguel</span><input type="date" id="sc-aluguel-data-ref" oninput="_aluguelDataManual=true"/></div>
+            <div class="campo" style="flex:1"><span class="rotulo">Data pgto. caução</span><input type="date" id="sc-caucao-data" onchange="_sugerirDataPrimeiroAluguel();_pgAvisoSc()"/></div>
+            <div class="campo" style="flex:1"><span class="rotulo">1º pgto. do aluguel</span><input type="date" id="sc-aluguel-data-ref" oninput="_aluguelDataManual=true;_pgAvisoSc()"/></div>
           </div>
           <div style="font-size:12px;color:var(--text3);margin-top:-6px">O 1º aluguel vem preenchido 1 mês depois do caução (pode mudar). Depois disso, o pagamento é todo mês nesse dia.</div>
+          <div id="pg-aviso-sc" style="display:none;font-size:12px;margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(224,168,48,.45);background:rgba(224,168,48,.1)"></div>
         </div>
       </div>
 
@@ -1768,7 +1769,7 @@ function _sgcAlerta(m) {
 // ════════════════ SIGECON CHAT v1 — fim ════════════════
 
 
-const APP_VERSAO = 'v26 · 24/11';   // aparece no login e na tela inicial — muda a cada versão
+const APP_VERSAO = 'v27 · 01/12';   // aparece no login e na tela inicial — muda a cada versão
 
 const COMODOS_COMUNS = ['Quarto', 'Sala', 'Cozinha', 'Banheiro', 'Área de Serviço', 'Varanda', 'Garagem', 'Escritório', 'Corredor/Hall'];
 const TIPO_LABEL = { entrada: 'Entrada', saida: 'Saída', periodica: 'Periódica' };
@@ -6800,6 +6801,7 @@ async function abrirSolicitarContrato() {
   _renderizarResponsabilidades();
   _renderizarPlanilha();
   _renderizarDocsSolicitacao();
+  _pgAvisoSc();   // 01/12 (v27)
 
   mostrarTela('tela-solicitar-contrato');
 }
@@ -6817,7 +6819,44 @@ function _somarUmMes(dataISO) {
 function _sugerirDataPrimeiroAluguel() {
   if (_aluguelDataManual) return;
   const caucao = document.getElementById('sc-caucao-data').value;
-  if (caucao) document.getElementById('sc-aluguel-data-ref').value = _somarUmMes(caucao);
+  if (caucao) document.getElementById('sc-aluguel-data-ref').value = _pgProx(_somarUmMes(caucao), false, true);   // 01/12 (v27): já no padrão (dia 10 em diante)
+}
+// 01/12 (v27): padrão Conectrom de pagamento — caução (ou 1º pagamento sem caução) em terça/quinta;
+// parcelas do dia 10 ao fim do mês. Só aviso e sugestão: contrato do proprietário pode exigir outro dia.
+const _PG_SEM = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+function _pgDow(iso) { const [a, m, d] = iso.split('-').map(Number); return new Date(a, m - 1, d).getDay(); }
+function _pgTerQui(iso) { const w = _pgDow(iso); return w === 2 || w === 4; }
+function _pgSoma(iso, n) { const [a, m, d] = iso.split('-').map(Number); const x = new Date(a, m - 1, d + n); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }
+function _pgProx(iso, terQui, dia10) { if (!iso) return iso; let d = iso; for (let i = 0; i < 70; i++) { if ((!terQui || _pgTerQui(d)) && (!dia10 || Number(d.slice(8, 10)) >= 10)) return d; d = _pgSoma(d, 1); } return iso; }
+function _pgBr(iso) { return iso.slice(8, 10) + '/' + iso.slice(5, 7) + ' (' + _PG_SEM[_pgDow(iso)].slice(0, 3) + ')'; }
+function _pgAvisoSc() {
+  const box = document.getElementById('pg-aviso-sc'); if (!box) return;
+  const v = id => document.getElementById(id)?.value || '';
+  const cau = v('sc-caucao-data'), prim = v('sc-aluguel-data-ref');
+  const temCau = !!cau || (parseFloat(String(v('sc-caucao-valor')).replace(',', '.')) || 0) > 0 || (parseInt(v('sc-caucao-meses'), 10) || 0) > 0;
+  const msgs = [], btns = [];
+  const bt = (id, d, txt) => `<button type="button" class="btn btn-secundario" style="font-size:12px;padding:6px 10px;width:auto" onclick="_pgAplicarSc('${id}','${d}')">${txt}</button>`;
+  if (cau && !_pgTerQui(cau)) {
+    const s = _pgProx(cau, true, false);
+    msgs.push(`A caução cai numa <b>${_PG_SEM[_pgDow(cau)]}</b>. Padrão Conectrom: terça ou quinta.`);
+    btns.push(bt('sc-caucao-data', s, `Caução em ${_pgBr(s)}`));
+  }
+  if (prim) {
+    const tq = !temCau && !_pgTerQui(prim), d10 = Number(prim.slice(8, 10)) < 10;
+    if (tq) msgs.push(`Sem caução, o 1º pagamento deve cair numa terça ou quinta (está numa <b>${_PG_SEM[_pgDow(prim)]}</b>).`);
+    if (d10) msgs.push(`As parcelas vão cair todo <b>dia ${Number(prim.slice(8, 10))}</b>. Padrão Conectrom: entre o dia 10 e o fim do mês.`);
+    if (tq || d10) { const s = _pgProx(prim, !temCau, true); btns.push(bt('sc-aluguel-data-ref', s, `1º aluguel em ${_pgBr(s)}`)); }
+  }
+  if (!msgs.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = '';
+  box.innerHTML = '⚠️ ' + msgs.join('<br>⚠️ ') + `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${btns.join('')}</div>`
+    + '<div style="font-size:11px;color:var(--text3);margin-top:4px">Se o proprietário exigir outra data, pode manter.</div>';
+}
+function _pgAplicarSc(id, d) {
+  const el = document.getElementById(id); if (!el) return;
+  el.value = d;
+  if (id === 'sc-caucao-data') _sugerirDataPrimeiroAluguel(); else _aluguelDataManual = true;
+  _pgAvisoSc();
 }
 // Caução: só as colunas próprias da solicitação (caucao_meses, caucao_valor, caucao_data_pagamento) — o JSON antigo foi importado para elas
 function _caucaoDaSolCampo(sol) {
@@ -7073,6 +7112,7 @@ async function abrirSolicitacaoExistente() {
     set('sc-aluguel-data-ref', ref);
   }
   set('sc-test-nome', t.nome); set('sc-test-tel', t.telefone); set('sc-test-email', t.email);
+  _pgAvisoSc();   // 01/12 (v27)
   _responsabilidadesAtuais = (rResp.data || []).map(r => ({ item: r.item, resp: r.responsavel || 'A definir' }));
   _planilhaAtual = (rSub.data || []).filter(si => !_solEdicao.itemId || !si.item_id || si.item_id === _solEdicao.itemId)
     .map(si => ({ descricao: si.descricao || '', unidade: si.unidade || '', quantidade: si.quantidade ?? '', precoUnitario: si.preco_unitario ?? '' }));
