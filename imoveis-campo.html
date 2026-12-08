@@ -1769,7 +1769,7 @@ function _sgcAlerta(m) {
 // ════════════════ SIGECON CHAT v1 — fim ════════════════
 
 
-const APP_VERSAO = 'v27 · 01/12';   // aparece no login e na tela inicial — muda a cada versão
+const APP_VERSAO = 'v28 · 08/12';   // aparece no login e na tela inicial — muda a cada versão
 
 const COMODOS_COMUNS = ['Quarto', 'Sala', 'Cozinha', 'Banheiro', 'Área de Serviço', 'Varanda', 'Garagem', 'Escritório', 'Corredor/Hall'];
 const TIPO_LABEL = { entrada: 'Entrada', saida: 'Saída', periodica: 'Periódica' };
@@ -1941,8 +1941,10 @@ async function processarItemFila(item) {
   } else if (item.tipo === 'criar_conta_imovel') {
     // Conta lançada sem internet pelo prefeito → vai para a aprovação
     const env = p.base64 ? await sgEnviarArquivo(p.base64, { modulo: 'imoveis', registroId: p.imovel_id, nomeArquivo: p.nome || 'fatura.jpg', mimeType: p.mime || 'image/jpeg' }) : null;
+    const extras = [];   // 08/12 (v28): outros anexos (NF, comprovante…)
+    for (const x of (p.extras || [])) { const e2 = await sgEnviarArquivo(x.base64, { modulo: 'imoveis', registroId: p.imovel_id, nomeArquivo: x.nome || 'anexo', mimeType: x.mime || 'application/octet-stream' }); extras.push({ url: e2.drive_url, nome: x.nome || 'anexo', mime: x.mime || null }); }
     const { error } = await sb.from('imovel_contas').insert({ id: p.id, ...p.campos, imovel_id: p.imovel_id, criado_por: sessaoAtual.user.id, origem: 'app',
-      fatura_url: env ? env.drive_url : null, fatura_nome: env ? (p.nome || 'fatura.jpg') : null });
+      fatura_url: env ? env.drive_url : null, fatura_nome: env ? (p.nome || 'fatura.jpg') : null, ...(extras.length ? { anexos_extra: extras } : {}) });
     if (error && error.code !== '23505') {
       if (env) await sgRemoverArquivo(env);
       if (/Já existe uma conta/.test(error.message || '')) { mostrarToast('Conta repetida — não foi enviada: ' + error.message, 'erro'); return; }   // sai da fila
@@ -4690,14 +4692,14 @@ async function _renderizarGestaoPrefeito(el) {
 }
 
 // ── Conta (prefeito): foto primeiro → a IA lê → confere → vai para aprovação ──
-let _ctArquivo = null, _ctDataUrl = null, _ctIADados = null;
+let _ctArquivo = null, _ctDataUrl = null, _ctIADados = null, _ctExtras = [], _ctExtrasExist = null;
 const _ROT_IA_CT = { tipo_conta: 'tipo', mes_referencia: 'mês', valor_total: 'valor', vencimento: 'vencimento', concessionaria: 'concessionária', codigo_cliente: 'nº da instalação', linha_digitavel: 'linha digitável' };
 async function abrirFormContaPrefeito(id) {
   const c = id ? ((await _gestaoAtual()).contas || []).find(x => x.id === id) : null;
   if (c && !navigator.onLine) { mostrarToast('Sem internet — para editar uma conta já enviada, conecte.', 'erro'); return; }
   if (id && !c) return;
   if (c && (c.situacao || 'aguardando') !== 'aguardando') { mostrarToast('Esta conta já foi decidida pelo escritório — não dá para mudar.', 'erro'); return; }
-  _ctArquivo = null; _ctDataUrl = null; _ctIADados = null;
+  _ctArquivo = null; _ctDataUrl = null; _ctIADados = null; _ctExtras = []; _ctExtrasExist = c ? (Array.isArray(c.anexos_extra) ? [...c.anexos_extra] : []) : null;
   const mesAtual = hojeLocalISO().slice(0, 7);
   abrirFormGestao({
     titulo: c ? 'Editar conta' : 'Nova conta', rotuloSalvar: c ? 'Salvar' : 'Enviar para aprovação',
@@ -4725,6 +4727,9 @@ async function abrirFormContaPrefeito(id) {
         <div id="gf-ct-boleto">${sgBoletoHtml(c?.linha_digitavel || '')}</div>
         <input type="hidden" id="gf-conta-cod" value="${esc(c?.codigo_cliente || '')}"/>
         <button type="button" class="gf-novo-link" id="gf-ct-trocar" onclick="_escolherFoto('gf-ct-arq')">📎 ${c?.fatura_url ? 'Trocar a foto da fatura' : 'Anexar foto da fatura'}</button>
+        <input type="file" id="gf-ct-extra" accept="image/*,application/pdf" multiple style="display:none" onchange="_ctExtrasEscolhidos(this.files);this.value=''"/>
+        <div id="gf-ct-extras" style="margin-top:6px"></div>
+        <button type="button" class="gf-novo-link" onclick="document.getElementById('gf-ct-extra').click()">📎 Anexar outro arquivo (NF, comprovante…)</button>
       </div>`,
     semInternet: !c,
     onSalvar: async () => {
@@ -4746,13 +4751,18 @@ async function abrirFormContaPrefeito(id) {
         if (rep && !confirm('Parece que já existe uma conta igual (mesmo tipo e mês). Enviar assim mesmo?')) return false;
       }
       if (!c && !navigator.onLine) {   // sem internet: vai para a fila, com a foto
-        await enfileirar('criar_conta_imovel', { id: crypto.randomUUID(), imovel_id: imovelAtual.id, campos: payload, base64: _ctDataUrl, nome: _ctArquivo ? (_ctArquivo.name || 'fatura.jpg') : null, mime: _ctArquivo ? (_ctArquivo.type || 'image/jpeg') : null });
+        await enfileirar('criar_conta_imovel', { id: crypto.randomUUID(), imovel_id: imovelAtual.id, campos: payload, base64: _ctDataUrl, nome: _ctArquivo ? (_ctArquivo.name || 'fatura.jpg') : null, mime: _ctArquivo ? (_ctArquivo.type || 'image/jpeg') : null, extras: _ctExtras.map(x => ({ base64: x.dataUrl, nome: x.nome, mime: x.mime })) });
         mostrarToast('Conta guardada — sobe para aprovação quando tiver internet.', 'sucesso');
         return;
       }
       if (_ctArquivo) {
         const env = await sgEnviarArquivo(_ctArquivo, { modulo: 'imoveis', registroId: imovelAtual.id, nomeArquivo: _ctArquivo.name || 'fatura.jpg', mimeType: _ctArquivo.type || 'image/jpeg' });
         payload.fatura_url = env.drive_url; payload.fatura_nome = _ctArquivo.name || 'fatura.jpg';
+      }
+      if (_ctExtras.length || (c && _ctExtrasExist && _ctExtrasExist.length !== (c.anexos_extra || []).length)) {   // 08/12 (v28): outros anexos
+        const novos = [];
+        for (const x of _ctExtras) { const e2 = await sgEnviarArquivo(x.arquivo, { modulo: 'imoveis', registroId: imovelAtual.id, nomeArquivo: x.nome, mimeType: x.mime }); novos.push({ url: e2.drive_url, nome: x.nome, mime: x.mime }); }
+        payload.anexos_extra = [...(_ctExtrasExist || []), ...novos];
       }
       const { error } = c ? await sb.from('imovel_contas').update(payload).eq('id', c.id)
         : await sb.from('imovel_contas').insert({ ...payload, imovel_id: imovelAtual.id, criado_por: sessaoAtual.user.id, origem: 'app' });
@@ -4766,6 +4776,22 @@ async function abrirFormContaPrefeito(id) {
     } : null,
   });
   if (!c) document.getElementById('gf-salvar').style.display = 'none';
+  _ctRenderExtras();
+}
+// 08/12 (v28): outros anexos da conta (NF, comprovante…) — ficam separados da fatura
+async function _ctExtrasEscolhidos(files) {
+  for (const f of [...(files || [])]) {
+    if (f.size > 10 * 1024 * 1024) { mostrarToast(`${f.name}: arquivo grande demais (máx. 10 MB).`, 'erro'); continue; }
+    const dataUrl = /^image\//.test(f.type) ? await _reduzirImagem(f, 1600) : await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(f); });
+    _ctExtras.push({ arquivo: f, dataUrl, nome: f.name || 'anexo', mime: f.type || 'application/octet-stream' });
+  }
+  _ctRenderExtras();
+}
+function _ctRenderExtras() {
+  const el = document.getElementById('gf-ct-extras'); if (!el) return;
+  const linha = (nome, fn) => `<div style="display:flex;align-items:center;gap:8px;font-size:13px;padding:4px 0">📎 <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(nome)}</span><button type="button" class="gf-novo-link" style="margin:0" onclick="${fn}">✕</button></div>`;
+  el.innerHTML = (_ctExtrasExist || []).map((x, i) => linha(x.nome || 'anexo', `_ctExtrasExist.splice(${i},1);_ctRenderExtras()`)).join('')
+    + _ctExtras.map((x, i) => linha(x.nome + ' (novo)', `_ctExtras.splice(${i},1);_ctRenderExtras()`)).join('');
 }
 function _ctMostrarCampos() {
   const p1 = document.getElementById('gf-ct-passo1'); if (p1) p1.style.display = 'none';
